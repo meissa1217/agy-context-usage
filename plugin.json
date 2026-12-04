@@ -1,0 +1,16 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "context-usage",
+  "displayName": "Context & Usage",
+  "version": "1.0.0",
+  "description": "Minimalist Aux Pane panel for live conversation context usage, token consumption, prompt cache hit rate, and model distribution.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "meissa",
+    "url": "https://github.com/meissa1217"
+  },
+  "homepage": "https://github.com/meissa1217/agy-context-usage",
+  "repository": "https://github.com/meissa1217/agy-context-usage",
+  "license": "MIT",
+  "keywords": ["context", "usage", "tokens", "prompt-cache", "sidecar"]
+}
