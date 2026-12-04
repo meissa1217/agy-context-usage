@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Context &amp; Usage</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main id="app" class="panel">
+    <section id="runtime-error" class="runtime-card" aria-live="polite" hidden>
+      <div class="runtime-header">
+        <span class="runtime-dot" aria-hidden="true"></span>
+        <h1 id="runtime-title" class="runtime-title">Node.js Upgrade Required</h1>
+      </div>
+      <p id="runtime-desc" class="runtime-desc">
+        Built-in <code>node:sqlite</code> requires Node.js <strong id="runtime-required">&gt;=22.13.0</strong>.
+      </p>
+      <dl class="runtime-meta">
+        <div class="runtime-row">
+          <dt>Detected</dt>
+          <dd id="runtime-version" class="mono">—</dd>
+        </div>
+        <div class="runtime-row">
+          <dt>Binary</dt>
+          <dd id="runtime-exec" class="mono">—</dd>
+        </div>
+      </dl>
+      <p class="runtime-hint">
+        Update Node.js or symlink Node 22.13+ / 24 LTS onto the default <code>PATH</code> (for WSL2/NVM: <code>sudo ln -sf &quot;$(command -v node)&quot; /usr/local/bin/node</code>), then reload the panel.
+      </p>
+    </section>
+
+    <div id="panel-body" class="panel-body">
+      <section id="context-section" class="section context-section" data-level="normal" aria-label="Context Window">
+        <header class="section-header">
+          <div class="eyebrow-group">
+            <h2 class="eyebrow">CONTEXT</h2>
+            <span id="ctx-est-badge" class="est-badge" hidden>Est.</span>
+          </div>
+          <div class="ctx-meta">
+            <span id="live-dot" class="live-dot" aria-hidden="true"></span>
+            <span id="ctx-model" class="ctx-model"></span>
+          </div>
+        </header>
+
+        <p id="ctx-placeholder" class="placeholder-note" hidden>
+          Open a conversation to inspect context
+        </p>
+
+        <div id="ctx-content" class="ctx-content">
+          <div class="ctx-readout tnum">
+            <div class="ctx-counts">
+              <span id="ctx-used" class="ctx-used">0</span>
+              <span id="ctx-limit" class="ctx-limit" hidden></span>
+            </div>
+            <span id="ctx-percent" class="ctx-percent">0%</span>
+          </div>
+
+          <div class="watermark-track" role="progressbar" aria-label="Context usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="ctx-progress">
+            <div id="ctx-bar" class="watermark-fill"></div>
+          </div>
+
+          <p id="ctx-empty-note" class="inline-note" hidden>Waiting for first turn</p>
+
+          <div id="ctx-breakdown-wrap" class="breakdown-wrap">
+            <button id="breakdown-toggle" type="button" class="breakdown-toggle" aria-expanded="true" aria-controls="breakdown-list">
+              <svg class="chevron" viewBox="0 0 10 10" width="9" height="9" aria-hidden="true">
+                <path d="M3 1.5L7.5 5L3 8.5Z" fill="currentColor"/>
+              </svg>
+              <span>Breakdown</span>
+            </button>
+
+            <div id="breakdown-list" class="breakdown-list tnum">
+              <div class="breakdown-row is-zero" data-bucket="system">
+                <span class="bucket-label">System &amp; Tools</span>
+                <span class="bucket-tokens">0</span>
+                <span class="bucket-percent">0%</span>
+              </div>
+              <div class="breakdown-row is-zero" data-bucket="extensions">
+                <span class="bucket-label">Rules &amp; Extensions</span>
+                <span class="bucket-tokens">0</span>
+                <span class="bucket-percent">0%</span>
+              </div>
+              <div class="breakdown-row is-zero" data-bucket="user">
+                <span class="bucket-label">User</span>
+                <span class="bucket-tokens">0</span>
+                <span class="bucket-percent">0%</span>
+              </div>
+              <div class="breakdown-row is-zero" data-bucket="agent">
+                <span class="bucket-label">Agent</span>
+                <span class="bucket-tokens">0</span>
+                <span class="bucket-percent">0%</span>
+              </div>
+              <div class="breakdown-row is-zero" data-bucket="tools">
+                <span class="bucket-label">Tool Calls</span>
+                <span class="bucket-tokens">0</span>
+                <span class="bucket-percent">0%</span>
+              </div>
+              <div class="breakdown-row is-zero" data-bucket="compaction">
+                <span class="bucket-label">Compaction</span>
+                <span class="bucket-tokens">0</span>
+                <span class="bucket-percent">0%</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <hr class="section-divider">
+
+      <section id="usage-section" class="section usage-section" aria-label="Token Usage">
+        <header class="section-header usage-header">
+          <div class="eyebrow-group">
+            <h2 class="eyebrow">USAGE</h2>
+            <span id="usage-loading" class="loading-note" aria-live="polite" hidden>
+              <span class="loading-dot" aria-hidden="true"></span>
+              <span>Indexing…</span>
+            </span>
+          </div>
+          <div id="period-switcher" class="segmented" role="tablist" aria-label="Usage period">
+            <button type="button" class="seg-btn" role="tab" data-period="current" aria-selected="true">
+              <span class="seg-full">This Chat</span><span class="seg-short" aria-hidden="true">Chat</span>
+            </button>
+            <button type="button" class="seg-btn" role="tab" data-period="today" aria-selected="false">
+              <span class="seg-full">Today</span><span class="seg-short" aria-hidden="true">Day</span>
+            </button>
+            <button type="button" class="seg-btn" role="tab" data-period="week" aria-selected="false">
+              <span class="seg-full">Week</span><span class="seg-short" aria-hidden="true">Wk</span>
+            </button>
+            <button type="button" class="seg-btn" role="tab" data-period="month" aria-selected="false">
+              <span class="seg-full">Month</span><span class="seg-short" aria-hidden="true">Mo</span>
+            </button>
+          </div>
+        </header>
+
+        <div id="kpi-grid" class="kpi-grid tnum">
+          <div class="kpi-col">
+            <div class="kpi-label">Total</div>
+            <div id="kpi-total" class="kpi-value">0</div>
+            <div id="kpi-io" class="kpi-sub">0 in · 0 out</div>
+            <div id="kpi-meta" class="kpi-meta">0 reqs</div>
+          </div>
+          <div class="kpi-col kpi-col-right">
+            <div class="kpi-label">Cache Hit</div>
+            <div id="kpi-cache-rate" class="kpi-value">0%</div>
+            <div id="kpi-cached" class="kpi-sub">0 cached</div>
+            <div id="kpi-uncached" class="kpi-meta">0 uncached</div>
+          </div>
+        </div>
+
+        <p id="usage-empty-note" class="inline-note usage-empty-note" hidden></p>
+
+        <div id="models-section" class="models-section" hidden>
+          <h3 class="eyebrow models-eyebrow">MODELS</h3>
+          <div id="models-list" class="models-list tnum"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
