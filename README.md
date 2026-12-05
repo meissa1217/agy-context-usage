@@ -1,5 +1,7 @@
 # Context & Usage
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 A minimalist, zero-overhead Antigravity Aux Pane plugin for inspecting live conversation context window usage, token consumption, prompt cache hit rate, and per-model distribution in one clean side panel.
 
 ## Features
