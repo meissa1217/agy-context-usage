@@ -21,11 +21,11 @@ A minimalist, zero-overhead Antigravity Aux Pane plugin for inspecting live conv
 ## Requirements
 
 - **Node.js `>= 22.13.0`** (required for unflagged built-in `node:sqlite`; **Node.js 24 LTS** recommended).
-- **Platforms**: WSL2 (no WSLg required), Linux, macOS, and Windows.
+- Works with both local and remote Antigravity hosts (including WSL and SSH).
 
-### Troubleshooting: WSL2 / NVM `PATH`
+### Troubleshooting: Node.js `PATH`
 
-Antigravity's Language Server resolves `node` from its inherited `PATH`. On WSL2, Linux, or macOS, if you manage Node with NVM (or another version manager) and the Language Server launches in a non-interactive shell, it may resolve an older system binary (such as `/usr/bin/node`).
+Antigravity's Language Server resolves `node` from its inherited `PATH`. If you manage Node with NVM (or another version manager) and the Language Server launches in a non-interactive shell, it may resolve an older system binary (such as `/usr/bin/node`).
 
 If the panel reports that `node:sqlite` is unavailable, symlink your Node `22.13+` binary into `/usr/local/bin/node` and reload Antigravity:
 
