@@ -1,5 +1,12 @@
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLOT_MS = 15 * 60 * 1000;
+const ROLLING_ALIGN_MS = 60 * 1000;
+const ROLLING_SPAN_MS = Object.freeze({
+  '24h': 24 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
+  '30d': 30 * 24 * 60 * 60 * 1000,
+});
+const VALID_USAGE_PERIODS = new Set(['today', 'week', 'month', '24h', '7d', '30d']);
 
 const dateFormatters = new Map();
 const dateTimeFormatters = new Map();
@@ -149,4 +156,25 @@ export function getCalendarWindowStart(period, nowMs = Date.now(), timeZone = ge
     }
   }
   return bounds[period] ?? bounds.today;
+}
+
+/**
+ * Normalizes a requested global usage period (`today`/`week`/`month` or `24h`/`7d`/`30d`).
+ */
+export function normalizeUsagePeriod(period) {
+  return typeof period === 'string' && VALID_USAGE_PERIODS.has(period) ? period : 'today';
+}
+
+/**
+ * Returns the UTC epoch ms start of a calendar or rolling usage window.
+ * Rolling starts are floored to minute boundaries so 2-second polls reuse cached ETags within each minute.
+ */
+export function getUsageWindowStart(period, nowMs = Date.now(), timeZone = getLocalTimeZone()) {
+  const normalized = normalizeUsagePeriod(period);
+  const rollingSpan = ROLLING_SPAN_MS[normalized];
+  if (rollingSpan) {
+    const alignedNowMs = Math.floor(nowMs / ROLLING_ALIGN_MS) * ROLLING_ALIGN_MS;
+    return alignedNowMs - rollingSpan;
+  }
+  return getCalendarWindowStart(normalized, nowMs, timeZone);
 }

@@ -4,7 +4,25 @@
   const POLL_INTERVAL_MS = 2000;
   const LOADING_RETRY_MS = 600;
   const FOCUS_COOLDOWN_MS = 400;
-  const BREAKDOWN_STORAGE_KEY = 'cu.breakdownExpanded';
+  const PREFS_STORAGE_KEY = 'cu.prefs';
+  const LEGACY_BREAKDOWN_STORAGE_KEY = 'cu.breakdownExpanded';
+  const DEFAULT_PREFS = {
+    windowMode: 'calendar',
+    lastGlobalBucket: 'day',
+    breakdownExpanded: true,
+  };
+  const WINDOW_CONFIG = {
+    calendar: {
+      day: { period: 'today', full: 'Today', short: 'Day', title: 'Today · Since 00:00' },
+      week: { period: 'week', full: 'Week', short: 'Wk', title: 'This Week · Since Mon 00:00' },
+      month: { period: 'month', full: 'Month', short: 'Mo', title: 'This Month · Since 1st 00:00' },
+    },
+    rolling: {
+      day: { period: '24h', full: '24h', short: '24h', title: 'Rolling 24h · Past 24 hours' },
+      week: { period: '7d', full: '7d', short: '7d', title: 'Rolling 7d · Past 7 days' },
+      month: { period: '30d', full: '30d', short: '30d', title: 'Rolling 30d · Past 30 days' },
+    },
+  };
   const FIXED_BUCKETS = [
     { id: 'system', label: 'System & Tools' },
     { id: 'extensions', label: 'Rules & Extensions' },
@@ -145,21 +163,43 @@
     return `${n} ${n === 1 ? singular : pluralWord}`;
   }
 
-  function loadBreakdownPref() {
-    try {
-      const stored = window.localStorage.getItem(BREAKDOWN_STORAGE_KEY);
-      return stored === null ? true : stored === '1';
-    } catch {
-      return true;
-    }
+  function sanitizePrefs(raw, base) {
+    const fallback = base || DEFAULT_PREFS;
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const windowMode =
+      src.windowMode === 'calendar' || src.windowMode === 'rolling'
+        ? src.windowMode
+        : fallback.windowMode;
+    const lastGlobalBucket =
+      src.lastGlobalBucket === 'day' ||
+      src.lastGlobalBucket === 'week' ||
+      src.lastGlobalBucket === 'month'
+        ? src.lastGlobalBucket
+        : fallback.lastGlobalBucket;
+    const breakdownExpanded =
+      typeof src.breakdownExpanded === 'boolean'
+        ? src.breakdownExpanded
+        : fallback.breakdownExpanded;
+    return { windowMode, lastGlobalBucket, breakdownExpanded };
   }
 
-  function saveBreakdownPref(expanded) {
-    try {
-      window.localStorage.setItem(BREAKDOWN_STORAGE_KEY, expanded ? '1' : '0');
-    } catch {
-      // Sandboxed webviews can block localStorage; fail silently.
+  function loadInitialPrefs() {
+    if (window.__CU_PREFS__ && typeof window.__CU_PREFS__ === 'object') {
+      return sanitizePrefs(window.__CU_PREFS__, DEFAULT_PREFS);
     }
+    try {
+      const stored = window.localStorage.getItem(PREFS_STORAGE_KEY);
+      if (stored) {
+        return sanitizePrefs(JSON.parse(stored), DEFAULT_PREFS);
+      }
+      const legacyBreakdown = window.localStorage.getItem(LEGACY_BREAKDOWN_STORAGE_KEY);
+      if (legacyBreakdown !== null) {
+        return { ...DEFAULT_PREFS, breakdownExpanded: legacyBreakdown === '1' };
+      }
+    } catch {
+      // Sandboxed webviews can block localStorage; fall back to defaults.
+    }
+    return { ...DEFAULT_PREFS };
   }
 
   function apiFetch(url, isBackground) {
@@ -168,6 +208,42 @@
       return window.sidecar.fetch(url, { method: 'GET', headers });
     }
     return fetch(url, { method: 'GET', headers });
+  }
+
+  function apiPost(url, payload) {
+    const init = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    };
+    if (window.sidecar && typeof window.sidecar.fetch === 'function') {
+      return window.sidecar.fetch(url, init);
+    }
+    return fetch(url, init);
+  }
+
+  function persistPrefs(patch) {
+    const snapshot = {
+      windowMode: state.windowMode,
+      lastGlobalBucket: state.lastGlobalBucket,
+      breakdownExpanded: state.breakdownExpanded,
+    };
+    try {
+      window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(snapshot));
+      window.localStorage.setItem(
+        LEGACY_BREAKDOWN_STORAGE_KEY,
+        snapshot.breakdownExpanded ? '1' : '0'
+      );
+    } catch {
+      // Sandboxed webviews can block localStorage; backend prefs remain authoritative.
+    }
+    apiPost('api/prefs', patch).catch(() => {});
+  }
+
+  function resolvePeriod(scope, mode) {
+    if (scope === 'current') return 'current';
+    const modeMap = WINDOW_CONFIG[mode] || WINDOW_CONFIG.calendar;
+    return (modeMap[scope] || modeMap.day).period;
   }
 
   // ---------- DOM References ----------
@@ -196,6 +272,8 @@
     breakdownList: document.getElementById('breakdown-list'),
 
     periodButtons: Array.from(document.querySelectorAll('#period-switcher .seg-btn')),
+    windowModeToggle: document.getElementById('window-mode-toggle'),
+    windowModeIcon: document.getElementById('window-mode-icon'),
     usageLoading: document.getElementById('usage-loading'),
     kpiGrid: document.getElementById('kpi-grid'),
     kpiTotal: document.getElementById('kpi-total'),
@@ -222,12 +300,16 @@
 
   // ---------- Application State ----------
 
+  const initialPrefs = loadInitialPrefs();
   const initialConvId = getConversationId();
   const state = {
     conversationId: initialConvId,
     hasConversation: Boolean(initialConvId),
-    activePeriod: initialConvId ? 'current' : 'today',
-    breakdownExpanded: loadBreakdownPref(),
+    windowMode: initialPrefs.windowMode,
+    lastGlobalBucket: initialPrefs.lastGlobalBucket,
+    activeScope: initialConvId ? 'current' : initialPrefs.lastGlobalBucket,
+    breakdownExpanded: initialPrefs.breakdownExpanded,
+    modeSpinDeg: 0,
     currentEtag: '',
     usageEtag: '',
     lastCurrent: null,
@@ -245,6 +327,10 @@
     lastPollStartedAt: 0,
   };
 
+  function getActivePeriod() {
+    return resolvePeriod(state.activeScope, state.windowMode);
+  }
+
   // ---------- Incremental Renderers ----------
 
   function applyBreakdownExpanded() {
@@ -252,13 +338,37 @@
     dom.breakdownList.hidden = !state.breakdownExpanded;
   }
 
-  function applyPeriodButtons() {
+  function applyPeriodButtons(animateSwap) {
+    const modeMap = WINDOW_CONFIG[state.windowMode] || WINDOW_CONFIG.calendar;
     for (const btn of dom.periodButtons) {
-      const p = btn.dataset.period;
-      const isCurrent = p === 'current';
-      btn.disabled = isCurrent && !state.hasConversation;
-      btn.title = btn.disabled ? 'No active conversation' : '';
-      btn.setAttribute('aria-selected', p === state.activePeriod ? 'true' : 'false');
+      const scope = btn.dataset.scope;
+      const isCurrent = scope === 'current';
+      if (isCurrent) {
+        btn.disabled = !state.hasConversation;
+        btn.title = btn.disabled ? 'No active conversation' : 'Full lifetime of this conversation';
+      } else {
+        const cfg = modeMap[scope] || modeMap.day;
+        const fullEl = btn.querySelector('.seg-full');
+        const shortEl = btn.querySelector('.seg-short');
+        if (fullEl) fullEl.textContent = cfg.full;
+        if (shortEl) shortEl.textContent = cfg.short;
+        btn.title = cfg.title;
+        if (animateSwap) {
+          btn.classList.remove('is-swapping');
+          void btn.offsetWidth;
+          btn.classList.add('is-swapping');
+        }
+      }
+      btn.setAttribute('aria-selected', scope === state.activeScope ? 'true' : 'false');
+    }
+
+    if (dom.windowModeToggle) {
+      const toggleTitle =
+        state.windowMode === 'calendar'
+          ? 'Calendar window · Click for Rolling (24h / 7d / 30d)'
+          : 'Rolling window · Click for Calendar (Today / Week / Month)';
+      dom.windowModeToggle.title = toggleTitle;
+      dom.windowModeToggle.setAttribute('aria-label', toggleTitle);
     }
   }
 
@@ -587,7 +697,7 @@
       state.currentEtag = '';
     }
 
-    const periodAtStart = state.activePeriod;
+    const periodAtStart = getActivePeriod();
     let hadError = false;
     let needsQuickRetry = false;
 
@@ -601,7 +711,7 @@
       // Ignore responses overtaken by a manual period switch.
       if (reqSeq !== state.pollSeq) return;
 
-      let autoSwitchedToToday = false;
+      let autoSwitchedToGlobal = false;
 
       if (currentResult.status === 'fulfilled' && currentResult.value) {
         const cur = currentResult.value;
@@ -614,14 +724,14 @@
             state.currentRuntimeError = null;
             state.lastCurrent = cur;
             state.hasConversation = Boolean(cur.hasConversation);
-            if (!state.hasConversation && state.activePeriod === 'current') {
-              state.activePeriod = 'today';
+            if (!state.hasConversation && state.activeScope === 'current') {
+              state.activeScope = state.lastGlobalBucket;
               state.usageEtag = '';
-              autoSwitchedToToday = true;
+              autoSwitchedToGlobal = true;
             }
-            applyPeriodButtons();
+            applyPeriodButtons(false);
             renderContext(cur.context);
-            if (state.activePeriod === 'current') {
+            if (state.activeScope === 'current') {
               renderUsage(cur.usage, 'current');
             }
           }
@@ -641,7 +751,7 @@
               state.usageRuntimeError = null;
               state.lastUsageByPeriod[periodAtStart] = u;
               state.lastGlobalLoading = Boolean(u.loading);
-              if (state.activePeriod === periodAtStart) {
+              if (getActivePeriod() === periodAtStart) {
                 renderUsage(u, periodAtStart);
               }
             }
@@ -664,9 +774,10 @@
       state.connectionError = hadError;
       renderLiveDot();
 
-      if (autoSwitchedToToday && !activeRuntimeError) {
-        const cachedToday = state.lastUsageByPeriod.today || { loading: true };
-        renderUsage(cachedToday, 'today');
+      if (autoSwitchedToGlobal && !activeRuntimeError) {
+        const fallbackPeriod = getActivePeriod();
+        const cachedFallback = state.lastUsageByPeriod[fallbackPeriod] || { loading: true };
+        renderUsage(cachedFallback, fallbackPeriod);
         state.pollQueued = true;
       }
     } finally {
@@ -682,47 +793,71 @@
 
   // ---------- Interactions & Lifecycle ----------
 
+  function switchActivePeriodDisplay(nextPeriod) {
+    state.usageEtag = '';
+    state.usageRuntimeError = null;
+    state.lastGlobalLoading = Boolean(state.lastUsageByPeriod[nextPeriod]?.loading);
+    state.pollSeq += 1;
+    state.periodSwitchSeq += 1;
+    clearLoadingDelay();
+
+    if (nextPeriod === 'current') {
+      renderUsage(state.lastCurrent?.usage || null, 'current');
+    } else if (state.lastUsageByPeriod[nextPeriod]) {
+      renderUsage(state.lastUsageByPeriod[nextPeriod], nextPeriod);
+    } else {
+      // Delay showing the inline indicator so fast (<180ms) switches stay flicker-free.
+      dom.usageLoading.hidden = true;
+      const pendingSwitchSeq = state.periodSwitchSeq;
+      state.loadingDelayTimer = setTimeout(() => {
+        state.loadingDelayTimer = null;
+        if (
+          state.periodSwitchSeq === pendingSwitchSeq &&
+          getActivePeriod() === nextPeriod &&
+          !state.lastUsageByPeriod[nextPeriod]
+        ) {
+          dom.usageLoading.hidden = false;
+        }
+      }, 180);
+    }
+
+    poll(false);
+  }
+
   dom.breakdownToggle.addEventListener('click', () => {
     state.breakdownExpanded = !state.breakdownExpanded;
-    saveBreakdownPref(state.breakdownExpanded);
+    persistPrefs({ breakdownExpanded: state.breakdownExpanded });
     applyBreakdownExpanded();
   });
 
   for (const btn of dom.periodButtons) {
     btn.addEventListener('click', () => {
-      const next = btn.dataset.period;
-      if (!next || btn.disabled || next === state.activePeriod) return;
+      const nextScope = btn.dataset.scope;
+      if (!nextScope || btn.disabled || nextScope === state.activeScope) return;
 
-      state.activePeriod = next;
-      state.usageEtag = '';
-      state.usageRuntimeError = null;
-      state.lastGlobalLoading = Boolean(state.lastUsageByPeriod[next]?.loading);
-      state.pollSeq += 1;
-      state.periodSwitchSeq += 1;
-      clearLoadingDelay();
-      applyPeriodButtons();
-
-      if (next === 'current') {
-        renderUsage(state.lastCurrent?.usage || null, 'current');
-      } else if (state.lastUsageByPeriod[next]) {
-        renderUsage(state.lastUsageByPeriod[next], next);
-      } else {
-        // Delay showing the inline indicator so fast (<180ms) switches stay flicker-free.
-        dom.usageLoading.hidden = true;
-        const pendingSwitchSeq = state.periodSwitchSeq;
-        state.loadingDelayTimer = setTimeout(() => {
-          state.loadingDelayTimer = null;
-          if (
-            state.periodSwitchSeq === pendingSwitchSeq &&
-            state.activePeriod === next &&
-            !state.lastUsageByPeriod[next]
-          ) {
-            dom.usageLoading.hidden = false;
-          }
-        }, 180);
+      state.activeScope = nextScope;
+      if (nextScope !== 'current' && state.lastGlobalBucket !== nextScope) {
+        state.lastGlobalBucket = nextScope;
+        persistPrefs({ lastGlobalBucket: nextScope });
       }
+      applyPeriodButtons(false);
+      switchActivePeriodDisplay(getActivePeriod());
+    });
+  }
 
-      poll(false);
+  if (dom.windowModeToggle) {
+    dom.windowModeToggle.addEventListener('click', () => {
+      state.windowMode = state.windowMode === 'calendar' ? 'rolling' : 'calendar';
+      state.modeSpinDeg += 180;
+      if (dom.windowModeIcon) {
+        dom.windowModeIcon.style.transform = `rotate(${state.modeSpinDeg}deg)`;
+      }
+      persistPrefs({ windowMode: state.windowMode });
+      applyPeriodButtons(true);
+
+      // Keep This Chat selected as a pure preview switch without querying global usage.
+      if (state.activeScope === 'current') return;
+      switchActivePeriodDisplay(getActivePeriod());
     });
   }
 
@@ -744,7 +879,7 @@
   // ---------- Boot ----------
 
   applyBreakdownExpanded();
-  applyPeriodButtons();
+  applyPeriodButtons(false);
   renderLiveDot();
   if (!state.hasConversation) {
     renderContext({ state: 'no_conversation' });

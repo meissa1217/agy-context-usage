@@ -119,18 +119,27 @@
               <span>Indexing…</span>
             </span>
           </div>
-          <div id="period-switcher" class="segmented" role="tablist" aria-label="Usage period">
-            <button type="button" class="seg-btn" role="tab" data-period="current" aria-selected="true">
-              <span class="seg-full">This Chat</span><span class="seg-short" aria-hidden="true">Chat</span>
-            </button>
-            <button type="button" class="seg-btn" role="tab" data-period="today" aria-selected="false">
-              <span class="seg-full">Today</span><span class="seg-short" aria-hidden="true">Day</span>
-            </button>
-            <button type="button" class="seg-btn" role="tab" data-period="week" aria-selected="false">
-              <span class="seg-full">Week</span><span class="seg-short" aria-hidden="true">Wk</span>
-            </button>
-            <button type="button" class="seg-btn" role="tab" data-period="month" aria-selected="false">
-              <span class="seg-full">Month</span><span class="seg-short" aria-hidden="true">Mo</span>
+          <div class="segmented">
+            <div id="period-switcher" class="seg-tabs" role="tablist" aria-label="Usage period">
+              <button type="button" class="seg-btn" role="tab" data-scope="current" aria-selected="true">
+                <span class="seg-full">This Chat</span><span class="seg-short" aria-hidden="true">Chat</span>
+              </button>
+              <button type="button" class="seg-btn" role="tab" data-scope="day" aria-selected="false">
+                <span class="seg-full">Today</span><span class="seg-short" aria-hidden="true">Day</span>
+              </button>
+              <button type="button" class="seg-btn" role="tab" data-scope="week" aria-selected="false">
+                <span class="seg-full">Week</span><span class="seg-short" aria-hidden="true">Wk</span>
+              </button>
+              <button type="button" class="seg-btn" role="tab" data-scope="month" aria-selected="false">
+                <span class="seg-full">Month</span><span class="seg-short" aria-hidden="true">Mo</span>
+              </button>
+            </div>
+            <span class="seg-sep" aria-hidden="true"></span>
+            <button id="window-mode-toggle" type="button" class="seg-mode-btn" aria-label="Switch time window mode">
+              <svg id="window-mode-icon" class="seg-mode-icon" viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 6H13.5L10.75 3.25"/>
+                <path d="M13.5 10H2.5L5.25 12.75"/>
+              </svg>
             </button>
           </div>
         </header>
@@ -159,6 +168,7 @@
       </section>
     </div>
   </main>
+  <!--__CU_PREFS__-->
   <script src="app.js"></script>
 </body>
 </html>

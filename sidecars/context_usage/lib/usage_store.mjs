@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import { ensureDir, fileFingerprint, getDataDir, getGeminiDir, getSurfaceRoots } from './env.mjs';
-import { getCalendarWindowStart, isValidUuid, roundTo } from './format.mjs';
+import { getUsageWindowStart, isValidUuid, normalizeUsagePeriod, roundTo } from './format.mjs';
 import {
   bytesAt,
   bytesList,
@@ -784,11 +784,11 @@ export function createUsageStore({
   }
 
   /**
-   * Global period aggregation (`today` / `week` / `month`) backed by the persistent disk index.
+   * Global period aggregation (`today` / `week` / `month` / `24h` / `7d` / `30d`) backed by the persistent disk index.
    * Large cold builds run in non-blocking `setImmediate` chunks and report `loading: true` until ready.
    */
   function readGlobalUsage(period = 'today', nowMs = Date.now(), tz = timeZone) {
-    const normalizedPeriod = period === 'week' || period === 'month' ? period : 'today';
+    const normalizedPeriod = normalizeUsagePeriod(period);
     loadDiskIndexOnce();
 
     if (coldBuildActive) {
@@ -854,7 +854,7 @@ export function createUsageStore({
       persistDiskIndex(false);
     }
 
-    const windowStartMs = getCalendarWindowStart(normalizedPeriod, nowMs, tz);
+    const windowStartMs = getUsageWindowStart(normalizedPeriod, nowMs, tz);
     const inWindowEntries = [];
     const fpParts = [];
 

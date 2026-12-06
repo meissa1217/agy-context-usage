@@ -501,6 +501,50 @@ body {
   flex-shrink: 0;
 }
 
+.seg-tabs {
+  display: inline-flex;
+  align-items: center;
+}
+
+.seg-sep {
+  width: 1px;
+  height: 11px;
+  margin: 0 2px;
+  background: var(--cu-seg-border);
+  flex-shrink: 0;
+}
+
+.seg-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4.5px;
+  background: transparent;
+  color: var(--cu-fg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.seg-mode-btn:hover {
+  background: var(--cu-hover);
+  color: var(--cu-fg-strong);
+}
+
+.seg-mode-btn:focus-visible {
+  outline: 1.5px solid var(--cu-ring);
+  outline-offset: -1px;
+}
+
+.seg-mode-icon {
+  display: block;
+  transition: transform 240ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
 .seg-btn {
   position: relative;
   height: 20px;
@@ -542,6 +586,31 @@ body {
 
 .seg-short {
   display: none;
+}
+
+.seg-btn.is-swapping .seg-full,
+.seg-btn.is-swapping .seg-short {
+  animation: cu-seg-fade 120ms ease;
+}
+
+@keyframes cu-seg-fade {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seg-mode-icon {
+    transition: none;
+  }
+
+  .seg-btn.is-swapping .seg-full,
+  .seg-btn.is-swapping .seg-short {
+    animation: none;
+  }
 }
 
 .loading-note {
@@ -718,7 +787,7 @@ body {
 /* ---------- Narrow Aux Pane Container Adaptations ---------- */
 
 /* Container queries measure .panel's content box (pane width minus 36px horizontal padding). */
-@container panel (max-width: 303px) {
+@container panel (max-width: 318px) {
   .seg-full {
     display: none;
   }
@@ -728,7 +797,11 @@ body {
   }
 
   .seg-btn {
-    padding: 0 7px;
+    padding: 0 6px;
+  }
+
+  .seg-sep {
+    margin: 0 1.5px;
   }
 
   .model-row-head {

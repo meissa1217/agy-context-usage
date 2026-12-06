@@ -5,14 +5,17 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createContextReader } from './lib/context_reader.mjs';
 import { getGeminiDir } from './lib/env.mjs';
-import { isValidUuid } from './lib/format.mjs';
+import { isValidUuid, normalizeUsagePeriod } from './lib/format.mjs';
 import { ModelCatalog } from './lib/model_catalog.mjs';
+import { createPrefsStore } from './lib/prefs_store.mjs';
 import { createUsageStore } from './lib/usage_store.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = join(__dirname, 'web');
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
+const PREFS_INJECT_MARKER = '<!--__CU_PREFS__-->';
+const MAX_PREFS_BODY_BYTES = 4096;
 
 /**
  * Dynamically loads `node:sqlite` so older Node versions (< 22.13) can still start
@@ -91,6 +94,7 @@ export function createHandlers({
     csrfToken,
     fetchModels,
   });
+  const prefsStore = createPrefsStore({ dataDir, geminiDir });
 
   const contextReader = DatabaseSync
     ? createContextReader({ DatabaseSync, catalog, geminiDir })
@@ -164,7 +168,7 @@ export function createHandlers({
   }
 
   function handleUsage(params = {}, nowMs = Date.now()) {
-    const period = params.period === 'week' || params.period === 'month' ? params.period : 'today';
+    const period = normalizeUsagePeriod(params.period);
     const prevEtag = typeof params.etag === 'string' ? params.etag : '';
 
     if (runtimeError || !usageStore) {
@@ -208,6 +212,20 @@ export function createHandlers({
     };
   }
 
+  function getPrefs() {
+    return prefsStore.get();
+  }
+
+  function handleUpdatePrefs(patch = {}) {
+    return prefsStore.update(patch);
+  }
+
+  function renderIndexHtml() {
+    const html = readWebAsset('index.html');
+    const bootstrapScript = `<script>window.__CU_PREFS__=${JSON.stringify(prefsStore.get())};</script>`;
+    return html.replace(PREFS_INJECT_MARKER, bootstrapScript);
+  }
+
   function flush() {
     usageStore?.flush();
   }
@@ -215,6 +233,9 @@ export function createHandlers({
   return {
     handleCurrent,
     handleUsage,
+    getPrefs,
+    handleUpdatePrefs,
+    renderIndexHtml,
     catalog,
     usageStore,
     flush,
@@ -234,17 +255,46 @@ function buildStandalonePreloadJs() {
 
 function startStandaloneServer(port, handlers) {
   const server = createServer((req, res) => {
-    if (req.method !== 'GET') {
-      res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8', ...NO_STORE_HEADERS });
-      res.end(JSON.stringify({ error: 'Method Not Allowed' }));
-      return;
-    }
-
     try {
       const url = new URL(req.url || '/', `http://127.0.0.1:${port}`);
+
+      if (req.method === 'POST' && url.pathname === '/api/prefs') {
+        let body = '';
+        let exceeded = false;
+        req.on('data', (chunk) => {
+          if (exceeded) return;
+          body += chunk;
+          if (Buffer.byteLength(body, 'utf-8') > MAX_PREFS_BODY_BYTES) {
+            exceeded = true;
+            res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8', ...NO_STORE_HEADERS });
+            res.end(JSON.stringify({ error: 'Payload Too Large' }));
+            req.destroy();
+          }
+        });
+        req.on('end', () => {
+          if (exceeded) return;
+          try {
+            const parsed = body.trim() ? JSON.parse(body) : {};
+            const payload = handlers.handleUpdatePrefs(parsed);
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...NO_STORE_HEADERS });
+            res.end(JSON.stringify(payload));
+          } catch {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', ...NO_STORE_HEADERS });
+            res.end(JSON.stringify({ error: 'Invalid JSON' }));
+          }
+        });
+        return;
+      }
+
+      if (req.method !== 'GET') {
+        res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8', ...NO_STORE_HEADERS });
+        res.end(JSON.stringify({ error: 'Method Not Allowed' }));
+        return;
+      }
+
       if (url.pathname === '/' || url.pathname === '/index.html') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...NO_STORE_HEADERS });
-        res.end(readWebAsset('index.html'));
+        res.end(handlers.renderIndexHtml());
         return;
       }
       if (url.pathname === '/styles.css') {
@@ -325,7 +375,7 @@ async function main() {
     app.page(
       '/',
       () =>
-        new Response(readWebAsset('index.html'), {
+        new Response(handlers.renderIndexHtml(), {
           contentType: 'text/html; charset=utf-8',
           headers: NO_STORE_HEADERS,
         })
@@ -365,6 +415,16 @@ async function main() {
           headers: NO_STORE_HEADERS,
         }),
       'GET'
+    );
+
+    app.api(
+      '/api/prefs',
+      (data) =>
+        new Response(JSON.stringify(handlers.handleUpdatePrefs(data)), {
+          contentType: 'application/json; charset=utf-8',
+          headers: NO_STORE_HEADERS,
+        }),
+      'POST'
     );
 
     let shuttingDown = false;

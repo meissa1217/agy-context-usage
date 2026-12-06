@@ -5,8 +5,13 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileFingerprint } from '../sidecars/context_usage/lib/env.mjs';
-import { getCalendarWindowStart } from '../sidecars/context_usage/lib/format.mjs';
+import {
+  getCalendarWindowStart,
+  getUsageWindowStart,
+  normalizeUsagePeriod,
+} from '../sidecars/context_usage/lib/format.mjs';
 import { ModelCatalog } from '../sidecars/context_usage/lib/model_catalog.mjs';
+import { createPrefsStore, DEFAULT_PREFS } from '../sidecars/context_usage/lib/prefs_store.mjs';
 import { createUsageStore } from '../sidecars/context_usage/lib/usage_store.mjs';
 import { createHandlers } from '../sidecars/context_usage/main.mjs';
 
@@ -556,6 +561,182 @@ test('merges XHigh and High thinking tiers into one base model family across Thi
     assert.equal(today.models.length, 1);
     assert.equal(today.models[0].name, 'Gemini 4 Neon');
     assert.equal(today.models[0].tokens, 15500);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rolling window calculations normalize periods and align starts to minute boundaries', () => {
+  assert.equal(normalizeUsagePeriod('24h'), '24h');
+  assert.equal(normalizeUsagePeriod('7d'), '7d');
+  assert.equal(normalizeUsagePeriod('30d'), '30d');
+  assert.equal(normalizeUsagePeriod('week'), 'week');
+  assert.equal(normalizeUsagePeriod('invalid'), 'today');
+  assert.equal(normalizeUsagePeriod(undefined), 'today');
+
+  const baseMinute = Date.UTC(2026, 11, 6, 2, 0, 0);
+  const startAtSec0 = getUsageWindowStart('24h', baseMinute, 'UTC');
+  const startAtSec59 = getUsageWindowStart('24h', baseMinute + 59_999, 'UTC');
+  const startAtNextMin = getUsageWindowStart('24h', baseMinute + 60_000, 'UTC');
+
+  assert.equal(startAtSec0, baseMinute - 24 * 60 * 60 * 1000);
+  assert.equal(startAtSec59, startAtSec0);
+  assert.equal(startAtNextMin, startAtSec0 + 60_000);
+  assert.equal(getUsageWindowStart('7d', baseMinute + 15_000, 'UTC'), baseMinute - 7 * 86_400_000);
+  assert.equal(getUsageWindowStart('30d', baseMinute + 15_000, 'UTC'), baseMinute - 30 * 86_400_000);
+});
+
+test('rolling periods aggregate cross-midnight requests and keep ETag stable within each minute', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cu-rolling-'));
+  try {
+    const appConvDir = join(root, 'antigravity', 'conversations');
+    mkdirSync(appConvDir, { recursive: true });
+
+    const convId = '32345678-1234-4123-8123-123456789abc';
+    const nowMs = Date.UTC(2026, 11, 6, 2, 0, 30); // 02:00:30 UTC
+    const currentMinReqMs = Date.UTC(2026, 11, 6, 2, 0, 20); // inside current minute
+    const yesterdayIn24hMs = Date.UTC(2026, 11, 5, 16, 0, 0); // 10h ago (yesterday UTC)
+    const threeDaysAgoMs = Date.UTC(2026, 11, 3, 2, 0, 0); // inside 7d, outside 24h
+    const fifteenDaysAgoMs = Date.UTC(2026, 10, 21, 2, 0, 0); // inside 30d, outside 7d
+    const fortyDaysAgoMs = Date.UTC(2026, 9, 27, 2, 0, 0); // outside 30d
+
+    const db = createConvDb(join(appConvDir, `${convId}.db`));
+    const entries = [
+      { idx: 1, ts: currentMinReqMs, uncached: 100, out: 50, reqId: 'r-now' },
+      { idx: 2, ts: yesterdayIn24hMs, uncached: 200, out: 100, reqId: 'r-10h' },
+      { idx: 3, ts: threeDaysAgoMs, uncached: 400, out: 100, reqId: 'r-3d' },
+      { idx: 4, ts: fifteenDaysAgoMs, uncached: 800, out: 200, reqId: 'r-15d' },
+      { idx: 5, ts: fortyDaysAgoMs, uncached: 1600, out: 400, reqId: 'r-40d' },
+    ];
+    for (const e of entries) {
+      const usage = makeUsageMsg({ modelId: 1532, uncached: e.uncached, out: e.out, reqId: e.reqId });
+      const step = concat(fBytes(1, makeTimestampMsg(e.ts)), fBytes(9, usage));
+      db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(
+        e.idx,
+        15,
+        3,
+        step
+      );
+    }
+    db.close();
+
+    const dataDir = join(root, 'data');
+    const catalog = new ModelCatalog({ dataDir, geminiDir: root });
+    const store = createUsageStore({ DatabaseSync, catalog, geminiDir: root, dataDir, timeZone: 'UTC' });
+
+    const today = store.readGlobalUsage('today', nowMs, 'UTC');
+    assert.equal(today.requestCount, 1);
+    assert.equal(today.totalTokens, 150);
+
+    const h24 = store.readGlobalUsage('24h', nowMs, 'UTC');
+    assert.equal(h24.period, '24h');
+    assert.equal(h24.requestCount, 2);
+    assert.equal(h24.totalTokens, 450);
+
+    const d7 = store.readGlobalUsage('7d', nowMs, 'UTC');
+    assert.equal(d7.requestCount, 3);
+    assert.equal(d7.totalTokens, 950);
+
+    const d30 = store.readGlobalUsage('30d', nowMs, 'UTC');
+    assert.equal(d30.requestCount, 4);
+    assert.equal(d30.totalTokens, 1950);
+
+    // Within the same minute, ETag stays identical; crossing to the next minute updates ETag.
+    const h24SameMinute = store.readGlobalUsage('24h', nowMs + 20_000, 'UTC');
+    assert.equal(h24SameMinute.etag, h24.etag);
+
+    const h24NextMinute = store.readGlobalUsage('24h', nowMs + 35_000, 'UTC');
+    assert.notEqual(h24NextMinute.etag, h24.etag);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prefs store persists valid updates atomically and ignores invalid or corrupt data', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cu-prefs-'));
+  try {
+    const dataDir = join(root, 'data');
+
+    const store1 = createPrefsStore({ dataDir, geminiDir: root });
+    assert.deepEqual(store1.get(), DEFAULT_PREFS);
+    assert.equal(existsSync(join(dataDir, 'prefs.json')), false);
+
+    const updated = store1.update({ windowMode: 'rolling', lastGlobalBucket: 'week' });
+    assert.deepEqual(updated, {
+      windowMode: 'rolling',
+      lastGlobalBucket: 'week',
+      breakdownExpanded: true,
+    });
+    assert.equal(existsSync(join(dataDir, 'prefs.json')), true);
+
+    // Partial update preserves previous fields and rejects invalid values.
+    const partial = store1.update({
+      breakdownExpanded: false,
+      windowMode: 'bogus',
+      lastGlobalBucket: 'year',
+    });
+    assert.deepEqual(partial, {
+      windowMode: 'rolling',
+      lastGlobalBucket: 'week',
+      breakdownExpanded: false,
+    });
+
+    // Reload from disk in a fresh store instance.
+    const store2 = createPrefsStore({ dataDir, geminiDir: root });
+    assert.deepEqual(store2.get(), partial);
+
+    // Corrupt file falls back cleanly to defaults.
+    writeFileSync(join(dataDir, 'prefs.json'), '{not-valid-json', 'utf-8');
+    const store3 = createPrefsStore({ dataDir, geminiDir: root });
+    assert.deepEqual(store3.get(), DEFAULT_PREFS);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('createHandlers serves rolling usage, persists prefs, and injects bootstrap prefs into index HTML', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cu-handlers-prefs-'));
+  try {
+    const dataDir = join(root, 'data');
+    const handlers = createHandlers({
+      DatabaseSync,
+      geminiDir: root,
+      dataDir,
+      timeZone: 'UTC',
+    });
+
+    const initialHtml = handlers.renderIndexHtml();
+    assert.ok(
+      initialHtml.includes(
+        '<script>window.__CU_PREFS__={"windowMode":"calendar","lastGlobalBucket":"day","breakdownExpanded":true};</script>'
+      )
+    );
+    assert.equal(initialHtml.includes('<!--__CU_PREFS__-->'), false);
+
+    const nextPrefs = handlers.handleUpdatePrefs({
+      windowMode: 'rolling',
+      lastGlobalBucket: 'month',
+      breakdownExpanded: false,
+    });
+    assert.deepEqual(nextPrefs, {
+      windowMode: 'rolling',
+      lastGlobalBucket: 'month',
+      breakdownExpanded: false,
+    });
+
+    const updatedHtml = handlers.renderIndexHtml();
+    assert.ok(
+      updatedHtml.includes(
+        '<script>window.__CU_PREFS__={"windowMode":"rolling","lastGlobalBucket":"month","breakdownExpanded":false};</script>'
+      )
+    );
+
+    const nowMs = Date.UTC(2026, 11, 6, 8, 0, 15);
+    const first = handlers.handleUsage({ period: '7d' }, nowMs);
+    assert.equal(first.period, '7d');
+    assert.equal(first.runtimeError, null);
+    const unchanged = handlers.handleUsage({ period: '7d', etag: first.etag }, nowMs + 10_000);
+    assert.equal(unchanged.unchanged, true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
