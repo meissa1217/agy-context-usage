@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "context-usage",
   "displayName": "Context & Usage",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Minimalist Aux Pane panel for live conversation context usage, token consumption, prompt cache hit rate, and model distribution.",
   "logo": "assets/logo.svg",
   "author": {
