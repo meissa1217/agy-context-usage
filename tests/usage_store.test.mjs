@@ -434,3 +434,63 @@ test('fileFingerprint ignores .db-shm and 0-byte .db-wal, reacting only to non-e
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('multi-day conversation attributes Today usage by step_type=15 request timestamp rather than session creation time', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cu-multiday-'));
+  try {
+    const appConvDir = join(root, 'antigravity', 'conversations');
+    mkdirSync(appConvDir, { recursive: true });
+
+    const convId = '12345678-1234-4123-8123-123456789abc';
+    const yesterdayMs = Date.UTC(2026, 11, 5, 10, 0, 0);
+    const todayReqMs = Date.UTC(2026, 11, 6, 7, 10, 0);
+    const nowMs = Date.UTC(2026, 11, 6, 8, 0, 0);
+
+    const db = createConvDb(join(appConvDir, `${convId}.db`));
+    // Session created yesterday in trajectory_metadata_blob.
+    db.exec('CREATE TABLE IF NOT EXISTS trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB)');
+    const tmb = fBytes(2, makeTimestampMsg(yesterdayMs));
+    db.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)').run('main', tmb);
+
+    const uYesterday = makeUsageMsg({ modelId: 1532, uncached: 1000, cached: 9000, out: 500, reqId: 'req-day1' });
+    const uToday = makeUsageMsg({ modelId: 1532, uncached: 200, cached: 1800, out: 300, reqId: 'req-day2' });
+
+    // gen_metadata carries slug/displayName without any timestamp (matching real Antigravity DBs).
+    const genDay1 = concat(
+      fBytes(1, concat(fVar(3, 1532), fBytes(4, uYesterday), fBytes(21, 'Gemini 4 Neon (High)'))),
+      fBytes(3, fBytes(28, 'gemini-4-neon-high'))
+    );
+    const genDay2 = concat(
+      fBytes(1, concat(fVar(3, 1532), fBytes(4, uToday), fBytes(21, 'Gemini 4 Neon (High)'))),
+      fBytes(3, fBytes(28, 'gemini-4-neon-high'))
+    );
+    db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(0, genDay1, genDay1.length);
+    db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)').run(1, genDay2, genDay2.length);
+
+    // step_type = 15 carries per-request created_at timestamps in metadata field 1.
+    const stepDay1 = concat(fBytes(1, makeTimestampMsg(yesterdayMs)), fBytes(9, uYesterday));
+    const stepDay2 = concat(fBytes(1, makeTimestampMsg(todayReqMs)), fBytes(9, uToday));
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(1, 15, 3, stepDay1);
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(2, 15, 3, stepDay2);
+    db.close();
+
+    const dataDir = join(root, 'data');
+    const catalog = new ModelCatalog({ dataDir, geminiDir: root });
+    const store = createUsageStore({ DatabaseSync, catalog, geminiDir: root, dataDir, timeZone: 'UTC' });
+
+    const today = store.readGlobalUsage('today', nowMs, 'UTC');
+    assert.equal(today.loading, false);
+    assert.equal(today.sessionCount, 1);
+    assert.equal(today.requestCount, 1);
+    assert.equal(today.totalTokens, 2300);
+    assert.equal(today.models.length, 1);
+    assert.equal(today.models[0].name, 'Gemini 4 Neon');
+
+    // Full-lifetime This Chat still includes both days.
+    const current = store.readCurrentUsage(convId).usage;
+    assert.equal(current.requestCount, 2);
+    assert.equal(current.totalTokens, 12800);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

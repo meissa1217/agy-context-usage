@@ -450,6 +450,10 @@ export class ModelCatalog {
     }
   }
 
+  hasModelId(modelId) {
+    return modelId > 0 && this.numericToSlug.has(modelId);
+  }
+
   _candidateSlugs({ slug = '', responseModel = '', modelId = 0 } = {}) {
     const out = [];
     const push = (val) => {

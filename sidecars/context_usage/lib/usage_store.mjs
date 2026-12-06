@@ -21,7 +21,7 @@ import {
   uintAt,
 } from './proto.mjs';
 
-const INDEX_VERSION = 1;
+const INDEX_VERSION = 2;
 const MAX_SUBAGENT_DEPTH = 6;
 const COLD_CHUNK_SIZE = 25;
 const SYNC_DIRTY_THRESHOLD = 20;
@@ -95,7 +95,7 @@ function extractEntryFromBytes(bytes, isStep) {
   }
 
   const timestampMs = isStep
-    ? timestampMsAt(nested(data, 8)) ?? timestampMsAt(nested(data, 1))
+    ? timestampMsAt(nested(data, 1)) ?? timestampMsAt(nested(data, 8))
     : timestampMsAt(nested(nested(data, 9), 4));
 
   return { slug, displayName, responseModel, modelId, timestampMs, usages };
@@ -212,10 +212,11 @@ export function dedupRecords(records) {
 }
 
 /**
- * Streams `gen_metadata` and `CHECKPOINT` (`step_type = 23`) metadata from one SQLite DB
- * without reading `step_payload`, then pre-deduplicates records within the DB.
+ * Streams LLM usage metadata from `steps` (`PLANNER_RESPONSE = 15` and `CHECKPOINT = 23`),
+ * which carry per-request timestamps without reading `step_payload`. Falls back to or supplements
+ * with `gen_metadata` when `steps` is absent/empty or contains an unrecognized numeric model ID.
  */
-function parseUsageDb(DatabaseSync, dbPath, sessionId, fallbackTsMs) {
+function parseUsageDb(DatabaseSync, dbPath, sessionId, fallbackTsMs, catalog) {
   const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
   try {
     const tableRows = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all();
@@ -252,26 +253,41 @@ function parseUsageDb(DatabaseSync, dbPath, sessionId, fallbackTsMs) {
       }
     };
 
-    if (tables.has('gen_metadata')) {
+    let stepEntryCount = 0;
+    let hasUnknownModelId = false;
+
+    if (tables.has('steps')) {
+      const stepStmt = db.prepare(
+        'SELECT idx, metadata FROM steps WHERE step_type IN (15, 23) AND metadata IS NOT NULL'
+      );
+      for (const row of stepStmt.iterate()) {
+        const bytes = toBytes(row?.metadata);
+        if (!bytes) continue;
+        const entry = extractEntryFromBytes(bytes, true);
+        if (!entry) continue;
+        stepEntryCount += 1;
+        recordLearning(entry);
+        rawEntries.push(entry);
+
+        if (!entry.slug) {
+          for (const u of entry.usages) {
+            const mid = uintAt(u, 1, 0) || entry.modelId;
+            if (mid > 0 && (!catalog || !catalog.hasModelId(mid))) {
+              hasUnknownModelId = true;
+            }
+          }
+        }
+      }
+    }
+
+    // Read `gen_metadata` when `steps` yielded no entries (legacy/synthetic DBs) or when
+    // an unseen/retired numeric model ID needs slug/displayName self-learning.
+    if (tables.has('gen_metadata') && (stepEntryCount === 0 || hasUnknownModelId)) {
       const genStmt = db.prepare('SELECT idx, data FROM gen_metadata');
       for (const row of genStmt.iterate()) {
         const bytes = toBytes(row?.data);
         if (!bytes) continue;
         const entry = extractEntryFromBytes(bytes, false);
-        if (!entry) continue;
-        recordLearning(entry);
-        rawEntries.push(entry);
-      }
-    }
-
-    if (tables.has('steps')) {
-      const ckStmt = db.prepare(
-        'SELECT idx, metadata FROM steps WHERE step_type = 23 AND metadata IS NOT NULL'
-      );
-      for (const row of ckStmt.iterate()) {
-        const bytes = toBytes(row?.metadata);
-        if (!bytes) continue;
-        const entry = extractEntryFromBytes(bytes, true);
         if (!entry) continue;
         recordLearning(entry);
         rawEntries.push(entry);
@@ -615,7 +631,7 @@ export function createUsageStore({
       return existing;
     }
     try {
-      const parsed = parseUsageDb(DatabaseSync, realPath, sessionId, fp.dbMtimeMs);
+      const parsed = parseUsageDb(DatabaseSync, realPath, sessionId, fp.dbMtimeMs, catalog);
       const entry = {
         fingerprint: fp.fingerprint,
         minTs: parsed.minTs,
