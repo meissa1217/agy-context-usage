@@ -9,17 +9,7 @@ const RETRY_BACKOFF_MS = 15 * 1000;
 const RPC_TIMEOUT_MS = 4000;
 const PLACEHOLDER_RE = /^MODEL_PLACEHOLDER_M(\d+)$/i;
 
-const TIER_WORDS = new Set([
-  'high',
-  'medium',
-  'low',
-  'minimal',
-  'thinking',
-  'fast',
-  'max',
-  'tiered',
-  'preview',
-]);
+const MAX_TIER_LAYERS = 3;
 
 const ACRONYMS = new Map([
   ['gpt', 'GPT'],
@@ -27,8 +17,24 @@ const ACRONYMS = new Map([
   ['ai', 'AI'],
 ]);
 
-const DISPLAY_TIER_RE = /\s*\((?:High|Medium|Low|Minimal|Thinking|Fast|Max|Tiered|Preview)\)\s*$/i;
-const SLUG_TIER_RE = /-(?:high|medium|low|minimal|thinking|fast|max|tiered|preview)$/i;
+const EFFORT_LEVEL_SRC =
+  '(?:x+[\\s-]?(?:high|low)|(?:extra|very)[\\s-]+(?:high|low)|minimal|low|medium|high|max|none|off)';
+const EFFORT_LABEL_SRC = '(?:thinking|effort|reasoning)';
+const COMPOUND_THINKING_SRC = '(?:no|extended|deep)[\\s-]+(?:thinking|reasoning)';
+const QUALIFIER_WORD_SRC = '(?:thinking|reasoning|extended|fast|tiered|preview)';
+
+const DISPLAY_TIER_ITEM_RE = new RegExp(
+  `^(?:${EFFORT_LABEL_SRC}(?:\\s*[:\\-]\\s*|\\s+)${EFFORT_LEVEL_SRC}|${EFFORT_LEVEL_SRC}(?:\\s+${EFFORT_LABEL_SRC})?|${COMPOUND_THINKING_SRC}|${QUALIFIER_WORD_SRC})$`,
+  'i'
+);
+const TRAILING_PARENS_RE = /\s*\(([^()]+)\)\s*$/;
+
+const SLUG_EFFORT_LEVEL_SRC = '(?:x+(?:high|low)|minimal|low|medium|high|max|none|off)';
+const SLUG_SINGLE_TIER_RE = new RegExp(`^(?:${SLUG_EFFORT_LEVEL_SRC}|${QUALIFIER_WORD_SRC})$`, 'i');
+const SLUG_COMPOUND_PAIR_RE = new RegExp(
+  `^(?:x+-(?:high|low)|(?:extra|very)-(?:high|low)|(?:no|extended|deep)-(?:thinking|reasoning)|${EFFORT_LABEL_SRC}-${SLUG_EFFORT_LEVEL_SRC}|${SLUG_EFFORT_LEVEL_SRC}-${EFFORT_LABEL_SRC})$`,
+  'i'
+);
 
 /**
  * Extracts the protobuf numeric model enum (`1000 + N`) from a placeholder enum string
@@ -46,24 +52,57 @@ function capitalizeWord(word) {
   return word[0].toUpperCase() + word.slice(1).toLowerCase();
 }
 
-/**
- * Algorithmically formats a model slug into a readable display label when
- * the Language Server omits `displayName`.
- */
-export function formatModelSlug(slug) {
-  if (typeof slug !== 'string') return '';
-  const trimmed = slug.trim();
-  if (!trimmed) return '';
-  if (/\s/.test(trimmed)) return trimmed;
+function formatTierLabel(rawTier) {
+  const normalized = rawTier.trim().replace(/^(x+)[\s-]+(high|low)$/i, '$1$2');
+  return normalized
+    .split(/[\s-]+/)
+    .filter(Boolean)
+    .map((part) => {
+      const xMatch = /^(x+)(high|low)$/i.exec(part);
+      if (xMatch) {
+        return `${xMatch[1].toUpperCase()}${capitalizeWord(xMatch[2])}`;
+      }
+      return capitalizeWord(part);
+    })
+    .join(' ');
+}
 
-  const parts = trimmed.split('-').filter(Boolean);
-  if (parts.length === 0) return trimmed;
+function isDisplayTierGroup(rawContent) {
+  const trimmed = rawContent.trim();
+  if (!trimmed) return false;
+  const items = trimmed.split(/\s*[,/]\s*/);
+  for (const item of items) {
+    if (!item || !DISPLAY_TIER_ITEM_RE.test(item)) {
+      return false;
+    }
+  }
+  return true;
+}
 
-  let tier = '';
-  if (parts.length > 1 && TIER_WORDS.has(parts[parts.length - 1].toLowerCase())) {
-    tier = capitalizeWord(parts.pop());
+function splitSlugTiers(parts) {
+  const baseParts = parts.slice();
+  const tiers = [];
+
+  while (tiers.length < MAX_TIER_LAYERS) {
+    if (baseParts.length > 2) {
+      const lastTwo = `${baseParts[baseParts.length - 2]}-${baseParts[baseParts.length - 1]}`;
+      if (SLUG_COMPOUND_PAIR_RE.test(lastTwo)) {
+        baseParts.splice(-2, 2);
+        tiers.unshift(formatTierLabel(lastTwo));
+        continue;
+      }
+    }
+    if (baseParts.length > 1 && SLUG_SINGLE_TIER_RE.test(baseParts[baseParts.length - 1])) {
+      tiers.unshift(formatTierLabel(baseParts.pop()));
+      continue;
+    }
+    break;
   }
 
+  return { baseParts, tiers };
+}
+
+function formatBaseParts(parts) {
   const words = [];
   for (const part of parts) {
     const lower = part.toLowerCase();
@@ -77,14 +116,30 @@ export function formatModelSlug(slug) {
       words.push(capitalizeWord(part));
     }
   }
+  return words.join(' ').replace(/\bGPT OSS\b/g, 'GPT-OSS');
+}
 
-  const label = words.join(' ').replace(/\bGPT OSS\b/g, 'GPT-OSS');
-  return tier ? `${label} (${tier})` : label;
+/**
+ * Algorithmically formats a model slug into a readable display label when
+ * the Language Server omits `displayName`.
+ */
+export function formatModelSlug(slug) {
+  if (typeof slug !== 'string') return '';
+  const trimmed = slug.trim();
+  if (!trimmed) return '';
+  if (/\s/.test(trimmed)) return trimmed;
+
+  const parts = trimmed.split('-').filter(Boolean);
+  if (parts.length === 0) return trimmed;
+
+  const { baseParts, tiers } = splitSlugTiers(parts);
+  const label = formatBaseParts(baseParts);
+  return tiers.length > 0 ? `${label} (${tiers.join(', ')})` : label;
 }
 
 /**
  * Strips trailing thinking/tier qualifiers from a model display name or slug
- * so variants (e.g. High/Medium) merge into one base model family in Usage views.
+ * so variants (e.g. XHigh/High/Medium) merge into one base model family in Usage views.
  */
 export function stripThinkingTier(nameOrSlug) {
   if (typeof nameOrSlug !== 'string') return '';
@@ -92,19 +147,18 @@ export function stripThinkingTier(nameOrSlug) {
   if (!trimmed) return '';
 
   if (!/\s/.test(trimmed) && trimmed.includes('-')) {
-    let baseSlug = trimmed;
-    for (let i = 0; i < 2; i++) {
-      const next = baseSlug.replace(SLUG_TIER_RE, '');
-      if (next === baseSlug) break;
-      baseSlug = next;
-    }
-    return formatModelSlug(baseSlug);
+    const parts = trimmed.split('-').filter(Boolean);
+    if (parts.length === 0) return trimmed;
+    const { baseParts } = splitSlugTiers(parts);
+    return formatBaseParts(baseParts) || trimmed;
   }
 
   let result = trimmed;
-  for (let i = 0; i < 2; i++) {
-    const next = result.replace(DISPLAY_TIER_RE, '').trim();
-    if (next === result) break;
+  for (let i = 0; i < MAX_TIER_LAYERS; i++) {
+    const match = TRAILING_PARENS_RE.exec(result);
+    if (!match || !isDisplayTierGroup(match[1])) break;
+    const next = result.slice(0, match.index).trim();
+    if (!next) break;
     result = next;
   }
   return result || trimmed;

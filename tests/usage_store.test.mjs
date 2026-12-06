@@ -494,3 +494,69 @@ test('multi-day conversation attributes Today usage by step_type=15 request time
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('merges XHigh and High thinking tiers into one base model family across This Chat and Today', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cu-xhigh-'));
+  try {
+    const appConvDir = join(root, 'antigravity', 'conversations');
+    mkdirSync(appConvDir, { recursive: true });
+
+    const convId = '22345678-1234-4123-8123-123456789abc';
+    const req1Ms = Date.UTC(2026, 11, 6, 7, 10, 0);
+    const req2Ms = Date.UTC(2026, 11, 6, 7, 45, 0);
+    const nowMs = Date.UTC(2026, 11, 6, 8, 0, 0);
+
+    const db = createConvDb(join(appConvDir, `${convId}.db`));
+    const uHigh = makeUsageMsg({ modelId: 1532, uncached: 1000, cached: 9000, out: 500, reqId: 'req-high' });
+    const uXHigh = makeUsageMsg({ modelId: 1535, uncached: 2000, cached: 2000, out: 1000, reqId: 'req-xhigh' });
+
+    const stepHigh = concat(fBytes(1, makeTimestampMsg(req1Ms)), fBytes(9, uHigh));
+    const stepXHigh = concat(fBytes(1, makeTimestampMsg(req2Ms)), fBytes(9, uXHigh));
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(1, 15, 3, stepHigh);
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(2, 15, 3, stepXHigh);
+    db.close();
+
+    const dataDir = join(root, 'data');
+    const catalog = new ModelCatalog({
+      dataDir,
+      geminiDir: root,
+      lsAddress: '127.0.0.1:43419',
+      csrfToken: 'test-token',
+      fetchModels: async () => ({
+        response: {
+          models: {
+            'gemini-4-neon-high': {
+              displayName: 'Gemini 4 Neon (High)',
+              maxTokens: 1048576,
+              model: 'MODEL_PLACEHOLDER_M532',
+            },
+            'gemini-4-neon-xhigh': {
+              displayName: 'Gemini 4 Neon (XHigh)',
+              maxTokens: 1048576,
+              model: 'MODEL_PLACEHOLDER_M535',
+            },
+          },
+        },
+      }),
+    });
+    await catalog.refreshNow();
+
+    const store = createUsageStore({ DatabaseSync, catalog, geminiDir: root, dataDir, timeZone: 'UTC' });
+
+    const current = store.readCurrentUsage(convId).usage;
+    assert.equal(current.requestCount, 2);
+    assert.equal(current.totalTokens, 15500);
+    assert.equal(current.models.length, 1);
+    assert.equal(current.models[0].name, 'Gemini 4 Neon');
+    assert.equal(current.models[0].tokens, 15500);
+    assert.equal(current.models[0].share, 1);
+    assert.equal(current.models[0].cacheHitRate, 0.7857);
+
+    const today = store.readGlobalUsage('today', nowMs, 'UTC');
+    assert.equal(today.models.length, 1);
+    assert.equal(today.models[0].name, 'Gemini 4 Neon');
+    assert.equal(today.models[0].tokens, 15500);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
